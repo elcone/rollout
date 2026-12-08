@@ -20,7 +20,7 @@ from rollout.dag import build_dag
 from rollout.renderer import render_markdown, render_execution_markdown
 from pathlib import Path
 from rollout.config import ModelConfig
-from rollout.execution import build_model_sql, target_table_exists
+from rollout.execution import build_model_sql, existing_target
 from rollout.models import Model, ModelId
 from rollout.quality import build_row_count_sql, build_nullness_sql, build_uniqueness_sql
 identity = ModelId("main", "numbers")
@@ -36,9 +36,13 @@ assert build_model_sql(append).startswith('CREATE TABLE "main"."numbers" AS')
 assert build_model_sql(append, target_exists=True).startswith('INSERT INTO "main"."numbers"')
 import duckdb
 with duckdb.connect() as connection:
-    assert not target_table_exists(connection, model)
+    assert existing_target(connection, model) is None
     connection.execute(build_model_sql(model))
-    assert target_table_exists(connection, model)
+    assert existing_target(connection, model)[1] == "BASE TABLE"
+    view = Model(ModelId("main", "numbers_view"), model.path, model.sql,
+                 config=ModelConfig(materialization="view"))
+    connection.execute(build_model_sql(view))
+    assert existing_target(connection, view)[1] == "VIEW"
     assert connection.execute(build_row_count_sql(identity)).fetchone() == (1,)
     assert connection.execute(build_nullness_sql(identity, "number")).fetchone() == (0,)
     assert connection.execute(build_uniqueness_sql(identity, ("number",))).fetchone() == (0,)

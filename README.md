@@ -63,7 +63,11 @@ The DAG and Mermaid execution lineage remain Model-only. References to `staging.
 
 `rollout run` opens one DuckDB connection, discovers and executes Seeders in sorted path order, then discovers Models, builds and validates their DAG once, and executes Models in its stored order. The warehouse is created at `.rollout/warehouse.duckdb`, relative to the current working directory. Use `--project-dir PATH` to select another project.
 
-By default, each model uses FULL materialization: `CREATE OR REPLACE TABLE "schema"."model" AS` followed by its original SQL. Schemas are prepared once before model execution begins. Each table replacement runs in its own transaction. Success commits the transaction; failure rolls it back, preserving any previously materialized table. Unqualified table references resolve in `public` first, then DuckDB's `main` schema. External sources must already be accessible in the warehouse or through the model's SQL.
+Models default to `materialization: table` and the FULL load strategy, which uses `CREATE OR REPLACE TABLE "schema"."model" AS` followed by the original SQL. Schemas are prepared once before model execution begins. Each model runs in its own transaction. Success commits the transaction and failure rolls it back, restoring any previous target. Rollout sets the search path to `public,main`. External sources must already be accessible in the warehouse or through the model's SQL.
+
+Set `materialization: view` in the model's YAML to create a conventional DuckDB view. Views accept the default `FULL` value and reject incremental strategies and non-null `delete_insert` settings. DuckDB stores the original query and evaluates it when the view is read, including by quality checks. Qualify source names in views to keep resolution consistent across connections.
+
+When the existing target has a different type, Rollout drops that target and creates the configured type in the same transaction as quality checks. This also applies when switching to the default table materialization by removing the view setting. An incremental strategy initializes a new table from the full model query after replacing a view. A committed conversion from table to view removes the stored table data. Consumers of the target continue to depend on the columns and types it exposes.
 
 Non-FULL load strategies initialize a missing target with the full dataset produced by the model SQL, using `CREATE TABLE "schema"."model" AS` followed by the original SQL. Once the target exists, including an empty table, Rollout applies the configured load strategy. Bootstrap and quality checks share the per-model transaction; an ERROR quality failure rolls back the newly created table.
 
@@ -177,7 +181,7 @@ results = execute_models(dag, EngineConfig(), run_id="example-run")
 
 Discovery, parsing, DAG construction, and rendering return data without writing output files. `execute_models()` writes the DuckDB warehouse and returns in-memory model results. Model SQL errors become FAILED results; setup and validation errors propagate as exceptions.
 
-`EngineConfig(warehouse_path="path/to/warehouse.duckdb")` selects the database path. `Model.config` defaults to `ModelConfig(load_strategy="FULL")`; FULL, APPEND, and DELETE_INSERT are supported. Both configuration models use Pydantic validation and reject unknown fields. Internal models, DAGs, and execution results remain dataclasses.
+`EngineConfig(warehouse_path="path/to/warehouse.duckdb")` selects the database path. `Model.config` defaults to `ModelConfig()`, which configures a table with the FULL strategy. Tables also support APPEND and DELETE_INSERT. Both configuration models use Pydantic validation and reject unknown fields. Internal models, DAGs, and execution results remain dataclasses.
 
 ## CLI
 

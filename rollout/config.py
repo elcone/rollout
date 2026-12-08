@@ -141,12 +141,20 @@ class DeleteInsertConfig(BaseModel):
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    materialization: Literal["table", "view"] = "table"
     load_strategy: LoadStrategy = LoadStrategy.FULL
     delete_insert: DeleteInsertConfig | None = None
     quality: tuple[QualityCheck, ...] = ()
 
     @model_validator(mode="after")
     def validate_strategy_config(self) -> "ModelConfig":
+        if self.materialization == "view":
+            if self.load_strategy is not LoadStrategy.FULL:
+                raise ValueError("view does not allow incremental load strategies")
+            if self.delete_insert is not None:
+                raise ValueError("view does not allow delete_insert configuration")
+            return self
+
         if (
             self.load_strategy is not LoadStrategy.DELETE_INSERT
             and self.delete_insert is not None

@@ -71,21 +71,26 @@ def build_delete_insert_sql(model: Model, predicate: str) -> str:
     )
 
 
-def target_table_exists(connection: duckdb.DuckDBPyConnection, model: Model) -> bool:
+def existing_target(
+    connection: duckdb.DuckDBPyConnection, model: Model
+) -> tuple[str, str] | None:
     return connection.execute(
-        sql_templates.get_template("misc/table_exists.sql").render(),
+        sql_templates.get_template("misc/target_type.sql").render(),
         [model.id.schema, model.id.name],
-    ).fetchone()[0]
+    ).fetchone()
 
 
 def build_model_sql(model: Model, *, target_exists: bool = False) -> str:
+    if model.config.materialization == "view":
+        schema = quote_identifier(model.id.schema)
+        view = quote_identifier(model.id.name)
+        return sql_templates.get_template("materializations/view.sql.j2").render(
+            target=f"{schema}.{view}", model_sql=model.sql
+        )
+
     strategy = model.config.load_strategy
     if strategy is LoadStrategy.FULL:
         return build_full_sql(model)
-
-    if strategy is LoadStrategy.DELETE_INSERT:
-        predicate = model.config.delete_insert.where.strip()
-        validate_delete_predicate(predicate)
 
     if not target_exists:
         return build_bootstrap_sql(model)
@@ -98,7 +103,7 @@ def build_model_sql(model: Model, *, target_exists: bool = False) -> str:
         )
 
     if strategy is LoadStrategy.DELETE_INSERT:
-        return build_delete_insert_sql(model, predicate)
+        return build_delete_insert_sql(model, model.config.delete_insert.where.strip())
 
     raise ValueError(
         f"Unsupported load strategy for {model.id}: {model.config.load_strategy}"
@@ -132,7 +137,9 @@ def execute_model(
         "Executing %s from %s (%s)",
         model.id,
         model.path,
-        model.config.load_strategy.value,
+        model.config.load_strategy.value
+        if model.config.materialization == "table"
+        else "view",
     )
     logger.debug(
         "Dependencies for %s: %s",
@@ -263,13 +270,19 @@ def execute_models_with_connection(
             continue
 
         model = dag.models[identity]
-        strategy = model.config.load_strategy
-        if strategy is LoadStrategy.FULL:
-            sql = build_model_sql(model)
-        else:
-            sql = build_model_sql(
-                model, target_exists=target_table_exists(connection, model)
+        if model.config.load_strategy is LoadStrategy.DELETE_INSERT:
+            validate_delete_predicate(model.config.delete_insert.where.strip())
+
+        catalog, target_type = existing_target(connection, model) or (None, None)
+        sql = build_model_sql(model, target_exists=target_type == "BASE TABLE")
+        desired_type = "VIEW" if model.config.materialization == "view" else "BASE TABLE"
+        if target_type is not None and target_type != desired_type:
+            target = ".".join(
+                quote_identifier(part) for part in (catalog, identity.schema, identity.name)
             )
+            drop_type = "VIEW" if target_type == "VIEW" else "TABLE"
+            sql = f"DROP {drop_type} {target};\n\n{sql}"
+
         sql_path = run_dir / identity.schema / f"{identity.name}.sql"
         save_generated_sql(sql, sql_path)
         results[identity] = execute_model(connection, model, sql)

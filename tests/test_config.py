@@ -7,6 +7,7 @@ from rollout.config import EngineConfig, LoadStrategy, ModelConfig
 
 
 def test_configuration_defaults_and_string_inputs():
+    assert ModelConfig().materialization == "table"
     assert ModelConfig().load_strategy is LoadStrategy.FULL
     assert ModelConfig(load_strategy="FULL").load_strategy is LoadStrategy.FULL
     assert ModelConfig(load_strategy="APPEND").load_strategy is LoadStrategy.APPEND
@@ -17,11 +18,33 @@ def test_configuration_defaults_and_string_inputs():
     )
 
 
+def test_view_accepts_default_values_and_round_trips():
+    config = ModelConfig(materialization="view")
+    assert config == ModelConfig(
+        materialization="view", load_strategy="FULL", delete_insert=None
+    )
+    assert ModelConfig.model_validate(config.model_dump()) == config
+
+
+@pytest.mark.parametrize(
+    "values, message",
+    [
+        ({"load_strategy": "APPEND"}, "incremental load strategies"),
+        ({"load_strategy": "DELETE_INSERT"}, "incremental load strategies"),
+        ({"delete_insert": {"where": "TRUE"}}, "delete_insert configuration"),
+    ],
+)
+def test_view_rejects_incremental_configuration(values, message):
+    with pytest.raises(ValidationError, match=f"view does not allow {message}"):
+        ModelConfig(materialization="view", **values)
+
+
 @pytest.mark.parametrize(
     "config_type, values",
     [
         (ModelConfig, {"load_strategy": "MERGE"}),
         (ModelConfig, {"load_strategy": None}),
+        (ModelConfig, {"materialization": "materialized_view"}),
         (ModelConfig, {"merge_key": "id"}),
         (EngineConfig, {"engine": "ducklake"}),
         (EngineConfig, {"warehouse_path": None}),
